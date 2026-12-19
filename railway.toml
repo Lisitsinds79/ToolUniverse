@@ -1,0 +1,8 @@
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile.chatgpt"
+
+[deploy]
+startCommand = """sh -c 'if [ -z "$CONTROL_PLANE_API_KEY" ] || [ -z "$CONTROL_PLANE_TUNNEL_ID" ]; then echo "Build probe finished. Tunnel credentials pending."; exit 0; fi; exec tunnel-client run'"""
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 2
