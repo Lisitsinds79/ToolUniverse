@@ -1,0 +1,41 @@
+FROM ghcr.io/openai/tunnel-client:v0.0.23 AS tunnel
+FROM python:3.12-slim
+COPY --from=tunnel /usr/bin/tunnel-client /usr/local/bin/tunnel-client
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates gcc g++ libxrender1 libxext6 libsm6 libx11-6 libexpat1 libgomp1 && rm -rf /var/lib/apt/lists/*
+COPY pyproject.toml README.md ./
+COPY src/ ./src/
+RUN pip install --no-cache-dir . && pip check && tunnel-client run --help >/dev/null
+RUN useradd --create-home researcher
+USER researcher
+ENV TOOLUNIVERSE_LOG_LEVEL=WARNING HEALTH_LISTEN_ADDR=127.0.0.1:8080 ADMIN_UI_ENABLED=false
+# Only pass a minimal environment to the scientific process.
+ENV MCP_COMMAND="/usr/bin/env -i HOME=/home/researcher PATH=/usr/local/bin:/usr/bin:/bin TOOLUNIVERSE_LOG_LEVEL=WARNING tooluniverse-smcp-stdio --include-tools PubMed_search_articles"
+# Build-time protocol check without OpenAI credentials or an external search.
+RUN python - <<'PY'
+import json, os, shlex, subprocess
+p = subprocess.Popen(shlex.split(os.environ["MCP_COMMAND"]), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+def send(method, params, ident=None):
+    msg = dict(jsonrpc="2.0", method=method, params=params)
+    if ident is not None:
+        msg["id"] = ident
+    print(json.dumps(msg), file=p.stdin, flush=True)
+    if ident is not None:
+        for line in p.stdout:
+            obj = json.loads(line)
+            if obj.get("id") == ident:
+                return obj["result"]
+        raise RuntimeError("Unexpected end of MCP stream")
+import signal
+signal.alarm(100)
+try:
+    send("initialize", dict(protocolVersion="2025-06-18", capabilities={}, clientInfo=dict(name="build-test", version="1")), 1)
+    send("notifications/initialized", {})
+    names = {t["name"] for t in send("tools/list", {}, 2)["tools"]}
+    if "PubMed_search_articles" not in names:
+        raise RuntimeError("Missing PubMed tool")
+finally:
+    p.terminate()
+    p.wait(timeout=10)
+PY
+CMD ["tunnel-client", "run"]
